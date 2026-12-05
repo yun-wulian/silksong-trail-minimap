@@ -6,7 +6,7 @@ namespace SilksongTrailMinimap;
 
 // Each texel stores the union of a stroke's round brush footprints. Overlapping
 // subdivisions of the same bend can never accumulate extra opacity.
-internal sealed class RouteRaster : IDisposable
+internal sealed class RouteRaster
 {
     internal readonly struct Brush(float radius, Color color, float alpha, float density)
     {
@@ -24,7 +24,6 @@ internal sealed class RouteRaster : IDisposable
     }
 
     private Visit[] visits = Array.Empty<Visit>();
-    private Texture2D? texture;
     private int epoch, usedWidth, usedHeight;
     private bool visible;
     internal Color32[] Pixels { get; private set; } = Array.Empty<Color32>();
@@ -32,7 +31,8 @@ internal sealed class RouteRaster : IDisposable
     internal int Height { get; private set; }
     internal Vector2 Origin { get; private set; }
     internal float Scale { get; private set; }
-    public Texture MainTexture => texture ? texture! : Texture2D.whiteTexture;
+    internal Rect Bounds => visible ? new Rect(Origin, new Vector2(usedWidth, usedHeight) / Scale) : default;
+    internal Rect UV => visible ? new Rect(2f / Width, 2f / Height, (float)usedWidth / Width, (float)usedHeight / Height) : default;
 
     public void Begin(Rect bounds)
     {
@@ -122,15 +122,23 @@ internal sealed class RouteRaster : IDisposable
             }
         }
     }
+}
 
-    public void AddQuad(VertexHelper mesh, Vector2 offset = default)
+// Only the main thread owns Unity textures and the geometry describing the last upload.
+internal sealed class RouteTexture : IDisposable
+{
+    private Texture2D? texture;
+    private Rect bounds, uv;
+    public Texture MainTexture => texture ? texture! : Texture2D.whiteTexture;
+
+    public void AddQuad(VertexHelper mesh, Vector2 offset) => AddQuad(mesh, bounds, uv, offset);
+
+    internal static void AddQuad(VertexHelper mesh, Rect bounds, Rect uv, Vector2 offset)
     {
-        if (!visible) return;
+        if (bounds.width <= 0f) return;
         int i = mesh.currentVertCount;
-        Vector2 min = Origin + offset;
-        Vector2 opposite = min + new Vector2(usedWidth, usedHeight) / Scale;
-        float u0 = 2f / Width, v0 = 2f / Height;
-        float u1 = (usedWidth + 2f) / Width, v1 = (usedHeight + 2f) / Height;
+        Vector2 min = bounds.min + offset, opposite = bounds.max + offset;
+        float u0 = uv.xMin, v0 = uv.yMin, u1 = uv.xMax, v1 = uv.yMax;
         mesh.AddVert(min, Color.white, new Vector2(u0, v0));
         mesh.AddVert(new Vector2(min.x, opposite.y), Color.white, new Vector2(u0, v1));
         mesh.AddVert(opposite, Color.white, new Vector2(u1, v1));
@@ -139,20 +147,22 @@ internal sealed class RouteRaster : IDisposable
         mesh.AddTriangle(i, i + 2, i + 3);
     }
 
-    public void Upload()
+    public void Upload(RouteRaster raster)
     {
-        if (!visible) return;
+        bounds = raster.Bounds;
+        uv = raster.UV;
+        if (bounds.width <= 0f) return;
         using var uploadTiming = TrailPerformance.Measure(TrailPhase.Upload);
-        TrailPerformance.Uploaded(Pixels.Length);
-        if (!texture || texture!.width != Width || texture.height != Height)
+        TrailPerformance.Uploaded(raster.Pixels.Length);
+        if (!texture || texture!.width != raster.Width || texture.height != raster.Height)
         {
             Dispose();
-            texture = new Texture2D(Width, Height, TextureFormat.RGBA32, false)
+            texture = new Texture2D(raster.Width, raster.Height, TextureFormat.RGBA32, false)
             {
                 name = "Silksong route coverage", filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp
             };
         }
-        texture.SetPixels32(Pixels);
+        texture.SetPixels32(raster.Pixels);
         texture.Apply(false, false);
     }
 

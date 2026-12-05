@@ -188,8 +188,8 @@ internal sealed class RouteMesh : IDisposable
     {
         vertices.Clear();
         painter.Paint(vertices, trail, point => project(point) * scale, null, time, lifetime, opacity);
-        painter.Raster.Upload();
-        material.mainTexture = painter.Raster.MainTexture;
+        painter.Texture.Upload(painter.Raster);
+        material.mainTexture = painter.Texture.MainTexture;
         vertices.FillMesh(mesh);
         root.SetActive(true);
         lastTime = time;

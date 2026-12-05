@@ -18,6 +18,7 @@ internal static class TrailPerformance
     private static long frameStart, windowStart, longest, updateTotal, hudMeshTotal;
     private static int frames, slowFrames, points, minPoints, maxPoints, slowestPoints, gcStart;
     private static int hudPaint, reuse, nativePaint, maxCurve, maxTexels;
+    private static long workerCurvePeak, workerRasterPeak;
     private static string scene = "", mode = "", slowestScene = "", slowestMode = "";
 
     internal readonly struct Timing : IDisposable
@@ -73,6 +74,14 @@ internal static class TrailPerformance
         if (active) maxTexels = Math.Max(maxTexels, texels);
     }
 
+    internal static void WorkerFinished(long curveTicks, long rasterTicks, int curvePoints)
+    {
+        if (!active) return;
+        Painted(true, curvePoints);
+        workerCurvePeak = Math.Max(workerCurvePeak, curveTicks);
+        workerRasterPeak = Math.Max(workerRasterPeak, rasterTicks);
+    }
+
     internal static void Stop()
     {
         if (!active) return;
@@ -115,6 +124,7 @@ internal static class TrailPerformance
             frames, (now - windowStart) * msPerTick / frames, longest * msPerTick, slowFrames, minPoints, maxPoints,
             hudPaint, reuse, nativePaint, maxCurve, maxTexels, gc - gcStart);
         line.AppendFormat(culture, " updateAvgMs={0:F2} hudMeshAvgMs={1:F2}", updateTotal * msPerTick / frames, hudMeshTotal * msPerTick / frames);
+        line.AppendFormat(culture, " workerCurveMaxMs={0:F2} workerRasterMaxMs={1:F2}", workerCurvePeak * msPerTick, workerRasterPeak * msPerTick);
         line.Append(" slowestFrame=").Append(slowestScene).Append('/').Append(slowestMode).Append(" points=").Append(slowestPoints);
         AppendTimes(line, " slowestFrameMs", slowest);
         AppendTimes(line, " stageMaxMs", peak);
@@ -122,7 +132,7 @@ internal static class TrailPerformance
         Array.Clear(peak, 0, peak.Length);
         windowStart = now;
         gcStart = gc;
-        longest = updateTotal = hudMeshTotal = 0;
+        longest = updateTotal = hudMeshTotal = workerCurvePeak = workerRasterPeak = 0;
         frames = slowFrames = maxPoints = hudPaint = reuse = nativePaint = maxCurve = maxTexels = 0;
     }
 

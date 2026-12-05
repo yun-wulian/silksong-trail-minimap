@@ -6,7 +6,7 @@ The minimap follows the native health HUD's slide-in and slide-out signal with a
 
 ## Performance log
 
-During play, `[Diagnostics] PerformanceLogging` (default `true`) writes a `[TrailPerf]` summary to `BepInEx/LogOutput.log` every five seconds. Each summary includes frame intervals, trail point range, HUD redraws and cache hits, native map redraws, and process-wide generation-0 collections. `slowestFrameMs` gives main-thread timings from the same interval as `frameMaxMs`. `stageMaxMs` gives each stage's independent peak. The update, mesh, and drawing timings include their child stages and can overlap. Texture upload measures CPU time in the Unity API.
+During play, `[Diagnostics] PerformanceLogging` (default `true`) writes a `[TrailPerf]` summary to `BepInEx/LogOutput.log` every five seconds. Each summary includes frame intervals, trail point range, HUD redraws and cache hits, native map redraws, and process-wide generation-0 collections. `slowestFrameMs` gives main-thread timings from the same interval as `frameMaxMs`. `stageMaxMs` gives each stage's independent peak. The update, mesh, and drawing timings include their child stages and can overlap. The HUD bakes one route snapshot at a time on a background thread while the last texture follows the player. `workerCurveMaxMs` and `workerRasterMaxMs` report peak elapsed times of completed background jobs. Texture upload measures CPU time in the Unity API.
 
 ## Build and install
 

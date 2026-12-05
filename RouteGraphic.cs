@@ -1,5 +1,6 @@
-using System;
 using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
 using GlobalEnums;
 using UnityEngine;
 using UnityEngine.UI;
@@ -16,63 +17,106 @@ internal sealed class RouteGraphic : MaskableGraphic
     private float lifetime;
     private int pointCount;
     private Vector2 bakedCenter;
-    private Rect bakedRect;
-    private float bakedAt;
-    private bool baked;
+    private Vector2 requestedCenter;
+    private Rect requestedRect;
+    private float requestedAt;
+    private int resetVersion;
+    private bool baked, acceptResult;
+    private Task<(long curveTicks, long rasterTicks, int curvePoints)>? pending;
     private ISet<MapZone>? visibleZones;
 
     public RouteTrail Trail { get; set; } = null!;
-    public override Texture mainTexture => painter.Raster.MainTexture;
+    public override Texture mainTexture => painter.Texture.MainTexture;
 
     public void SetVisibleZones(ISet<MapZone>? zones)
     {
         visibleZones = zones;
-        baked = false;
-        SetVerticesDirty();
+        Invalidate();
     }
 
     public void SetFrame(Vector2 position, TrailSpace currentSpace, float zoom, float now, float duration)
     {
-        if (center == position && space.Equals(currentSpace) && scale == zoom && lifetime == duration
-            && pointCount == Trail.Count && now - time < 0.1f) return;
-        if (!space.Equals(currentSpace) || scale != zoom || lifetime != duration || now < time || Trail.Count < 2) baked = false;
+        bool changed = center != position || pointCount != Trail.Count;
+        if (!space.Equals(currentSpace) || scale != zoom || lifetime != duration || now < time || resetVersion != Trail.ResetVersion)
+            Invalidate();
         center = position;
         space = currentSpace;
         scale = zoom;
         time = now;
         lifetime = duration;
         pointCount = Trail.Count;
+        resetVersion = Trail.ResetVersion;
+        if (changed || (pending == null && pointCount >= 2 && NeedsBake())) SetVerticesDirty();
+    }
+
+    private void Update()
+    {
+        // Sampling may be paused while the last gameplay frame is still on screen.
+        if (pending?.IsCompleted == true) SetVerticesDirty();
+    }
+
+    private void Invalidate()
+    {
+        baked = acceptResult = false;
         SetVerticesDirty();
+    }
+
+    private bool NeedsBake()
+    {
+        if (!baked) return true;
+        float moved = ((center - requestedCenter) * scale).sqrMagnitude;
+        float interval = moved > 9f ? 1f / 30f : moved > 0.0001f ? 0.06f : 0.4f;
+        return time - requestedAt >= interval;
     }
 
     protected override void OnPopulateMesh(VertexHelper mesh)
     {
         using var meshTiming = TrailPerformance.Measure(TrailPhase.HudMesh);
         mesh.Clear();
-        if (Trail == null || scale <= 0f) return;
-
+        if (Trail == null) return;
         Rect rect = rectTransform.rect;
-        if (Trail.Count < 2) { baked = false; return; }
-        Vector2 scroll = (bakedCenter - center) * scale;
-        if (baked && bakedRect == rect && time - bakedAt < 0.06f && scroll.sqrMagnitude <= 9f)
+        bool drawable = Trail.Count >= 2 && Trail.ResetVersion == resetVersion && scale > 0f && rect.width > 0f && rect.height > 0f;
+        if (!drawable || requestedRect != rect) baked = acceptResult = false;
+        bool uploaded = false;
+        if (pending?.IsCompleted == true)
         {
-            painter.Raster.AddQuad(mesh, scroll);
-            TrailPerformance.CacheHit();
-            return;
+            var finished = pending;
+            pending = null;
+            var stats = finished.GetAwaiter().GetResult();
+            TrailPerformance.WorkerFinished(stats.curveTicks, stats.rasterTicks, stats.curvePoints);
+            if (acceptResult)
+            {
+                painter.Texture.Upload(painter.Raster);
+                canvasRenderer.SetTexture(mainTexture);
+                bakedCenter = requestedCenter;
+                baked = uploaded = true;
+            }
         }
-        // Slide the cached quad with the map between texture updates. The extra border covers that motion.
-        Rect padded = Rect.MinMaxRect(rect.xMin - 4f, rect.yMin - 4f, rect.xMax + 4f, rect.yMax + 4f);
-        painter.Paint(mesh, Trail, Project, padded, time, lifetime, 1f);
-        painter.Raster.Upload();
-        canvasRenderer.SetTexture(mainTexture);
-        bakedCenter = center;
-        bakedAt = time;
-        bakedRect = rect;
-        baked = true;
+        if (!drawable) return;
+        if (pending == null && NeedsBake())
+        {
+            // Project into private storage before yielding ownership to the worker.
+            Rect padded = Rect.MinMaxRect(rect.xMin - 16f, rect.yMin - 16f, rect.xMax + 16f, rect.yMax + 16f);
+            painter.Capture(Trail, Project, padded, time, lifetime, 1f);
+            requestedAt = time;
+            requestedCenter = center;
+            requestedRect = rect;
+            acceptResult = true;
+            pending = Task.Run(painter.BakeCaptured);
+        }
+        if (baked)
+        {
+            painter.Texture.AddQuad(mesh, (bakedCenter - center) * scale);
+            if (!uploaded) TrailPerformance.CacheHit();
+        }
     }
 
     protected override void OnDestroy()
     {
+        // The final CPU-only bake may finish after the view goes away.
+        if (pending != null)
+            pending.ContinueWith(task => Debug.LogException(task.Exception!.GetBaseException()), CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.FromCurrentSynchronizationContext());
         painter.Dispose();
         base.OnDestroy();
     }

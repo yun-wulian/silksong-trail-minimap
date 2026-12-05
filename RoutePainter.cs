@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -17,6 +18,8 @@ internal sealed class RoutePainter : IDisposable
     private readonly List<bool> keep = new();
     private readonly List<(Vector2 position, Vector2 direction, float time, float distance)> arrows = new();
     internal readonly RouteRaster Raster = new();
+    internal readonly RouteTexture Texture = new();
+    private Rect? clip;
     private float now, newest, lifetime, opacity;
     private bool hud;
 
@@ -31,22 +34,50 @@ internal sealed class RoutePainter : IDisposable
     public void Paint(VertexHelper mesh, RouteTrail trail, Func<RouteTrail.Point, Vector2?> project,
         Rect? clip, float time, float duration, float alpha)
     {
-        Raster.Begin(default);
-        if (trail.Count < 2 || duration <= 0f || alpha <= 0f) return;
-        now = time;
-        newest = trail[trail.Count - 1].Time;
-        lifetime = duration;
-        opacity = alpha;
-        hud = clip.HasValue;
         using (TrailPerformance.Measure(TrailPhase.Curve))
         {
-            ReadPath(trail, project);
-            SimplifyPath();
-            BuildCurve();
+            Capture(trail, project, clip, time, duration, alpha);
+            MakeCurve();
         }
         TrailPerformance.Painted(hud, curve.Count);
+        using (TrailPerformance.Measure(TrailPhase.Raster)) Rasterize();
+        RouteTexture.AddQuad(mesh, Raster.Bounds, Raster.UV, Vector2.zero);
+    }
+
+    // Copy only projected values. Painting never reads the live trail, map or camera.
+    internal void Capture(RouteTrail trail, Func<RouteTrail.Point, Vector2?> project,
+        Rect? clip, float time, float duration, float alpha)
+    {
+        this.clip = clip;
+        hud = clip.HasValue;
+        now = time;
+        lifetime = duration;
+        opacity = alpha;
+        projected.Clear();
+        if (trail.Count < 2 || duration <= 0f || alpha <= 0f) return;
+        newest = trail[trail.Count - 1].Time;
+        ReadPath(trail, project);
+    }
+
+    internal (long curveTicks, long rasterTicks, int curvePoints) BakeCaptured()
+    {
+        long start = Stopwatch.GetTimestamp();
+        MakeCurve();
+        long shaped = Stopwatch.GetTimestamp();
+        Rasterize();
+        return (shaped - start, Stopwatch.GetTimestamp() - shaped, curve.Count);
+    }
+
+    private void MakeCurve()
+    {
+        SimplifyPath();
+        BuildCurve();
+    }
+
+    private void Rasterize()
+    {
+        Raster.Begin(default);
         if (curve.Count < 2) return;
-        using var rasterTiming = TrailPerformance.Measure(TrailPhase.Raster);
         Vector2 min = curve[0].Position, max = min;
         foreach (Point p in curve)
         {
@@ -85,12 +116,10 @@ internal sealed class RoutePainter : IDisposable
             Raster.Stroke(back - side, tip, brush, brush, -1 - i, 0f, 4f, arrow.time, arrow.time, true);
             Raster.Stroke(tip, back + side, brush, brush, -1 - i, 4f, 4f, arrow.time, arrow.time, true);
         }
-        Raster.AddQuad(mesh);
     }
 
     private void ReadPath(RouteTrail trail, Func<RouteTrail.Point, Vector2?> project)
     {
-        projected.Clear();
         int run = 0;
         bool connected = false;
         for (int index = 0; index < trail.Count; index++)
@@ -303,7 +332,7 @@ internal sealed class RoutePainter : IDisposable
 
     private static Vector2 Normal(Vector2 direction) => new(-direction.y, direction.x);
 
-    public void Dispose() => Raster.Dispose();
+    public void Dispose() => Texture.Dispose();
 
     internal static void Quad(VertexHelper mesh, Vector2 a, Vector2 b, Vector2 c, Vector2 d, Color left, Color right)
     {

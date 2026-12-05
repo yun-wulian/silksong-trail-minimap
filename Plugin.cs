@@ -8,7 +8,7 @@ using UnityEngine;
 
 namespace SilksongTrailMinimap;
 
-[BepInPlugin(Id, "Silksong Trail Minimap", "1.2.8")]
+[BepInPlugin(Id, "Silksong Trail Minimap", "1.2.9")]
 [BepInDependency(CollectionPins.PluginId, BepInDependency.DependencyFlags.SoftDependency)]
 public sealed class Plugin : BaseUnityPlugin
 {

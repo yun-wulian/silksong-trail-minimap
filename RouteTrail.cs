@@ -31,6 +31,7 @@ internal sealed class RouteTrail
     private Point? tip;
 
     public int Count => count + (tip.HasValue ? 1 : 0);
+    public int ResetVersion { get; private set; }
     public Point this[int index] => index == count ? tip!.Value : samples[(start + index) % samples.Length];
 
     public void Add(Vector2 position, TrailSpace space, float time, float step, bool resumeNearby = false)
@@ -77,6 +78,7 @@ internal sealed class RouteTrail
 
     public void Clear()
     {
+        if (Count != 0) ResetVersion++;
         start = count = 0;
         tip = null;
         segmentOpen = false;
