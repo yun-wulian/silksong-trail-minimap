@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <Deterministic>true</Deterministic>
+    <Version>1.1.3</Version>
+    <GameRoot Condition="'$(GameRoot)' == ''">$(SILKSONG_GAME_ROOT)</GameRoot>
+    <ManagedDir>$(GameRoot)\Hollow Knight Silksong_Data\Managed</ManagedDir>
+    <BepInExDir>$(GameRoot)\BepInEx\core</BepInExDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="$(BepInExDir)\BepInEx.dll;$(BepInExDir)\0Harmony.dll" Private="false" />
+    <Reference Include="$(ManagedDir)\Assembly-CSharp.dll;$(ManagedDir)\PlayMaker.dll;$(ManagedDir)\TeamCherry.NestedFadeGroup.dll" Private="false" />
+    <Reference Include="$(ManagedDir)\UnityEngine.dll;$(ManagedDir)\UnityEngine.CoreModule.dll;$(ManagedDir)\UnityEngine.UIModule.dll;$(ManagedDir)\UnityEngine.UI.dll" Private="false" />
+  </ItemGroup>
+
+  <Target Name="CheckGameReferences" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(ManagedDir)\Assembly-CSharp.dll') Or !Exists('$(BepInExDir)\BepInEx.dll')"
+           Text="Set SILKSONG_GAME_ROOT to the Silksong game folder containing BepInEx 5." />
+  </Target>
+</Project>
