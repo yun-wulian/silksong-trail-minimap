@@ -33,12 +33,17 @@ internal sealed class RouteTrail
     public int Count => count + (tip.HasValue ? 1 : 0);
     public Point this[int index] => index == count ? tip!.Value : samples[(start + index) % samples.Length];
 
-    public void Add(Vector2 position, TrailSpace space, float time, float step)
+    public void Add(Vector2 position, TrailSpace space, float time, float step, bool resumeNearby = false)
     {
         if (!segmentOpen || count == 0 || !this[count - 1].Space.Equals(space))
         {
             EndSegment();
-            Append(new Point(position, space, time, 0f, false));
+            var previous = count > 0 ? this[count - 1] : default;
+            float seam = Vector2.Distance(previous.Position, position);
+            // A nearby mapped exit or a pause can split sampling without interrupting the route.
+            bool connected = resumeNearby && count > 0 && space.UnmappedScene == null && space.Equals(previous.Space)
+                && seam <= 3f * step;
+            Append(new Point(position, space, time, connected ? previous.Distance + seam : 0f, connected));
             segmentOpen = true;
             return;
         }

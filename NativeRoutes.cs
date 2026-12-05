@@ -188,6 +188,8 @@ internal sealed class RouteMesh : IDisposable
     {
         vertices.Clear();
         painter.Paint(vertices, trail, point => project(point) * scale, null, time, lifetime, opacity);
+        painter.Raster.Upload();
+        material.mainTexture = painter.Raster.MainTexture;
         vertices.FillMesh(mesh);
         root.SetActive(true);
         lastTime = time;
@@ -204,6 +206,7 @@ internal sealed class RouteMesh : IDisposable
     public void Dispose()
     {
         vertices.Dispose();
+        painter.Dispose();
         UnityEngine.Object.Destroy(root);
         UnityEngine.Object.Destroy(mesh);
         UnityEngine.Object.Destroy(material);

@@ -8,7 +8,8 @@ using UnityEngine;
 
 namespace SilksongTrailMinimap;
 
-[BepInPlugin(Id, "Silksong Trail Minimap", "1.1.3")]
+[BepInPlugin(Id, "Silksong Trail Minimap", "1.2.6")]
+[BepInDependency(CollectionPins.PluginId, BepInDependency.DependencyFlags.SoftDependency)]
 public sealed class Plugin : BaseUnityPlugin
 {
     private const string Id = "yunwulian.silksong.trail-minimap";
@@ -21,8 +22,11 @@ public sealed class Plugin : BaseUnityPlugin
     private ConfigEntry<float> mapHeight = null!;
     private ConfigEntry<float> minimapWidth = null!;
     private ConfigEntry<float> minimapOpacity = null!;
+    private ConfigEntry<float> trailOpacity = null!;
+    private ConfigEntry<float> playerMarkerOpacity = null!;
     private NativeMap nativeMap = null!;
     private NativeRoutes? nativeRoutes;
+    private MinimapPins pins = null!;
     private Harmony? harmony;
     private MinimapView? view;
     private GameMap? map;
@@ -36,19 +40,26 @@ public sealed class Plugin : BaseUnityPlugin
     private float playTime;
     private int roomsVisited = -1;
     private int roomsMapped = -1;
+    private float refreshPinsAt;
 
     private void Awake()
     {
         showMinimap = Config.Bind("Minimap", "Enabled", true, "Show the minimap while the gameplay HUD is visible.");
         trailLifetime = Config.Bind("Trail", "Lifetime", 80f,
             new ConfigDescription("Trail lifetime in gameplay seconds.", new AcceptableValueRange<float>(10f, 180f)));
-        mapHeight = Config.Bind("Minimap", "MapHeight", 11f,
-            new ConfigDescription("Visible height in native map units. Smaller values zoom in.", new AcceptableValueRange<float>(4f, 30f)));
-        minimapWidth = Config.Bind("Minimap", "WidthPercent", 34f,
-            new ConfigDescription("Minimap width as a percentage of the HUD width, limited to a 16:9 area on ultrawide screens.",
-                new AcceptableValueRange<float>(18f, 45f)));
+        mapHeight = Config.Bind("Minimap", "MapHeight", 7f,
+            new ConfigDescription("Visible diameter in native map units. Smaller values zoom in.", new AcceptableValueRange<float>(4f, 30f)));
+        minimapWidth = Config.Bind("Minimap", "WidthPercent", 24f,
+            new ConfigDescription("Frame diameter as a percentage of the HUD width, limited to a 16:9 area on ultrawide screens.",
+                new AcceptableValueRange<float>(14f, 45f)));
         minimapOpacity = Config.Bind("Minimap", "Opacity", 0.5f,
-            new ConfigDescription("Opacity of the gameplay minimap, including its route and player marker.",
+            new ConfigDescription("Opacity of the minimap background, rooms, map icons and frame.",
+                new AcceptableValueRange<float>(0f, 1f)));
+        trailOpacity = Config.Bind("Minimap", "TrailOpacity", 1f,
+            new ConfigDescription("Opacity of the movement trail on the gameplay minimap.",
+                new AcceptableValueRange<float>(0f, 1f)));
+        playerMarkerOpacity = Config.Bind("Minimap", "PlayerMarkerOpacity", 1f,
+            new ConfigDescription("Opacity of the player marker at the center of the gameplay minimap.",
                 new AcceptableValueRange<float>(0f, 1f)));
 
         harmony = new Harmony(Id);
@@ -56,6 +67,7 @@ public sealed class Plugin : BaseUnityPlugin
         {
             nativeMap = new NativeMap();
             nativeRoutes = new NativeRoutes(nativeMap, trail);
+            pins = new MinimapPins(Logger);
             instance = this;
             var clear = new HarmonyMethod(typeof(Plugin), nameof(ClearBeforeTravel));
             harmony.Patch(AccessTools.Method(typeof(FastTravelMapBase<FastTravelLocations>), "ConfirmLocation"), prefix: clear);
@@ -176,7 +188,7 @@ public sealed class Plugin : BaseUnityPlugin
         playTime += Time.deltaTime;
         trail.Expire(playTime - lifetime);
         bool mapped = space.UnmappedScene == null;
-        trail.Add(position, space, playTime, mapped ? 0.035f : 0.45f);
+        trail.Add(position, space, playTime, mapped ? 0.035f : 0.45f, resumeNearby: mapped);
 
         if (!showMinimap.Value || !ui || !ui.UICanvas || ui.uiState != UIState.PLAYING
             || !HudCanvas.IsVisible || HudGlobalHide.IsHidden || GenericMessageCanvas.IsActive
@@ -196,10 +208,24 @@ public sealed class Plugin : BaseUnityPlugin
 
         if (viewMapDirty)
         {
-            view.SetRooms(map != null ? nativeMap.Rooms : Array.Empty<NativeMap.Room>());
+            view.SetMap(map != null ? nativeMap : null);
             viewMapDirty = false;
+            refreshPinsAt = 0f;
         }
-        view.Show(position, space, mapped ? mapHeight.Value : 92f, minimapWidth.Value, minimapOpacity.Value, playTime, lifetime);
+
+        float visibleDiameter = mapped ? mapHeight.Value : 65f;
+        IReadOnlyList<MinimapPin> icons = Array.Empty<MinimapPin>();
+        if (mapped && map != null)
+        {
+            if (Time.unscaledTime >= refreshPinsAt)
+            {
+                pins.Refresh(map, nativeMap, player, position, visibleDiameter);
+                refreshPinsAt = Time.unscaledTime + 0.25f;
+            }
+            icons = pins.Visible;
+        }
+        view.Show(position, space, visibleDiameter, minimapWidth.Value, minimapOpacity.Value,
+            trailOpacity.Value, playerMarkerOpacity.Value, playTime, lifetime, icons);
     }
 
     private void BindMap(GameMap? nextMap)

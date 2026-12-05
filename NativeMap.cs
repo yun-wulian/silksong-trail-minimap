@@ -15,6 +15,13 @@ internal sealed class NativeMap
         public readonly Matrix4x4 LocalToMap = localToMap;
         public readonly bool FlipX = renderer.flipX;
         public readonly bool FlipY = renderer.flipY;
+        public readonly Rect Bounds = BoundsInMap(sprite.bounds, localToMap, renderer.flipX, renderer.flipY);
+    }
+
+    internal readonly struct PinRoom(GameMapScene scene, Rect bounds)
+    {
+        public readonly GameMapScene Scene = scene;
+        public readonly Rect Bounds = bounds;
     }
 
     private delegate Vector2 GetMapPosition(GameMap map, Vector2 hero, GameMapScene scene,
@@ -24,6 +31,7 @@ internal sealed class NativeMap
     private readonly FieldInfo zones = RequireField(typeof(GameMap), "mapZoneInfo");
     private readonly FieldInfo parents;
     private readonly FieldInfo parentObject;
+    private readonly FieldInfo parentUnlock;
     private readonly PropertyInfo isUnlocked;
     private readonly FieldInfo zoneBounds;
     private readonly FieldInfo currentScene = RequireField(typeof(GameMap), "currentScene");
@@ -35,6 +43,11 @@ internal sealed class NativeMap
     private readonly HashSet<GameMapScene> displayedScenes = new();
 
     public List<Room> Rooms { get; } = new();
+    public List<PinRoom> OwnedRooms { get; } = new();
+    public HashSet<string> OwnedScenes { get; } = new(StringComparer.Ordinal);
+    public HashSet<string> VisibleScenes { get; } = new(StringComparer.Ordinal);
+    public HashSet<string> VisibleMaps { get; } = new(StringComparer.Ordinal);
+    public HashSet<MapZone> VisibleZones { get; } = new();
     public MapZone Zone { get; private set; }
 
     public NativeMap()
@@ -43,6 +56,7 @@ internal sealed class NativeMap
         zoneBounds = RequireField(zones.FieldType.GetElementType()!, "LocalBounds");
         var parentType = parents.FieldType.GetElementType()!;
         parentObject = RequireField(parentType, "Parent");
+        parentUnlock = RequireField(parentType, "PlayerDataBool");
         isUnlocked = parentType.GetProperty("IsUnlocked", InstanceMembers)
             ?? throw new MissingMemberException(parentType.FullName, "IsUnlocked");
         var method = typeof(GameMap).GetMethod("GetMapPosition", InstanceMembers, null,
@@ -55,22 +69,48 @@ internal sealed class NativeMap
     {
         Zone = zone;
         Rooms.Clear();
+        OwnedRooms.Clear();
+        OwnedScenes.Clear();
+        VisibleScenes.Clear();
+        VisibleMaps.Clear();
+        VisibleZones.Clear();
         displayedScenes.Clear();
-        if (zone <= MapZone.NONE || map.IsLostInAbyssPreMap()) return;
-        if (map.IsLostInAbyssPostMap() && zone != MapZone.ABYSS) return;
-        if (CollectableItemManager.IsInHiddenMode() && zone != MapZone.THE_SLAB) return;
+        if (map.IsLostInAbyssPreMap()) return;
+        bool abyssOnly = map.IsLostInAbyssPostMap();
+        bool slabOnly = CollectableItemManager.IsInHiddenMode();
+        if (!AllowsZone(zone, abyssOnly, slabOnly)) return;
 
-        var groups = GetParents(map, zone);
-        if (groups == null) return;
+        var allZones = (Array)zones.GetValue(map);
         var worldToMap = map.transform.worldToLocalMatrix;
         var activeRoom = (GameMapScene)currentScene.GetValue(map);
+        for (int index = (int)MapZone.NONE + 1; index < allZones.Length; index++)
+        {
+            var candidate = (MapZone)index;
+            if (!AllowsZone(candidate, abyssOnly, slabOnly)) continue;
+            AddZone((Array)parents.GetValue(allZones.GetValue(index)), candidate, player, activeRoom, worldToMap);
+        }
+    }
+
+    private void AddZone(Array groups, MapZone candidate, PlayerData player, GameMapScene activeRoom, Matrix4x4 worldToMap)
+    {
         foreach (var parent in groups)
         {
             if ((GameObject)parentObject.GetValue(parent) is not { } group || !group) continue;
             bool owned = (bool)isUnlocked.GetValue(parent);
+            if (!owned && candidate != Zone) continue;
+            VisibleZones.Add(candidate);
+            if (parentUnlock.GetValue(parent) is string mapName && mapName.Length != 0) VisibleMaps.Add(mapName);
             foreach (Transform node in group.transform)
             {
                 if (!node.TryGetComponent<GameMapScene>(out var scene)) continue;
+                VisibleScenes.Add(scene.Name);
+                var localToMap = worldToMap * node.localToWorldMatrix;
+                if (owned)
+                {
+                    var geometry = scene.BoundsSprite;
+                    OwnedRooms.Add(new PinRoom(scene, BoundsInMap(geometry ? geometry.bounds : default, localToMap)));
+                    OwnedScenes.Add(scene.Name);
+                }
                 if (!node.TryGetComponent<SpriteRenderer>(out var renderer) || !renderer.enabled) continue;
                 bool visited = scene == activeRoom || player.scenesVisited.Contains(scene.Name)
                     || player.scenesMapped.Contains(scene.Name);
@@ -90,9 +130,24 @@ internal sealed class NativeMap
 
                 if (!image) continue;
                 displayedScenes.Add(scene);
-                Rooms.Add(new Room(renderer, image, worldToMap * node.localToWorldMatrix, tint));
+                Rooms.Add(new Room(renderer, image, localToMap, tint));
             }
         }
+    }
+
+    internal static bool AllowsZone(MapZone zone, bool abyssOnly, bool slabOnly) =>
+        zone > MapZone.NONE && (!abyssOnly || zone == MapZone.ABYSS) && (!slabOnly || zone == MapZone.THE_SLAB);
+
+    private static Rect BoundsInMap(Bounds bounds, Matrix4x4 transform, bool flipX = false, bool flipY = false)
+    {
+        Vector3 pivot = bounds.center;
+        if (flipX) pivot.x = -pivot.x;
+        if (flipY) pivot.y = -pivot.y;
+        Vector2 center = transform.MultiplyPoint3x4(pivot);
+        Vector3 horizontal = transform.MultiplyVector(new Vector3(bounds.extents.x, 0f));
+        Vector3 vertical = transform.MultiplyVector(new Vector3(0f, bounds.extents.y));
+        var extent = new Vector2(Mathf.Abs(horizontal.x) + Mathf.Abs(vertical.x), Mathf.Abs(horizontal.y) + Mathf.Abs(vertical.y));
+        return new Rect(center - extent, extent * 2f);
     }
 
     public bool IsZoneVisible(GameMap map, MapZone zone)
@@ -136,6 +191,6 @@ internal sealed class NativeMap
             && !float.IsNaN(position.y) && !float.IsInfinity(position.y);
     }
 
-    private static FieldInfo RequireField(Type type, string name) =>
+    internal static FieldInfo RequireField(Type type, string name) =>
         type.GetField(name, InstanceMembers) ?? throw new MissingFieldException(type.FullName, name);
 }

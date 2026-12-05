@@ -10,21 +10,23 @@ internal sealed class MinimapShell : IDisposable
 {
     internal const float Aperture = 0.805f;
     private readonly RectTransform panel;
-    private readonly CanvasGroup opacityGroup;
+    private readonly CanvasGroup visibilityGroup;
+    private readonly CanvasGroup surfaceOpacity;
+    private readonly CanvasGroup frameOpacity;
     private readonly CircleGraphic maskShape;
     private readonly RectTransform rim;
     private readonly Texture2D texture;
     private readonly Sprite sprite;
     private readonly MinimapIrisAnimation animation = new();
-    private float opacity;
     public RectTransform Viewport { get; }
+    public RectTransform Surface { get; }
 
     public MinimapShell(RectTransform panel)
     {
         this.panel = panel;
-        opacityGroup = panel.gameObject.AddComponent<CanvasGroup>();
-        opacityGroup.interactable = false;
-        opacityGroup.blocksRaycasts = false;
+        visibilityGroup = panel.gameObject.AddComponent<CanvasGroup>();
+        visibilityGroup.interactable = false;
+        visibilityGroup.blocksRaycasts = false;
         Viewport = CreateRect("Circular viewport", panel);
         float inset = (1f - Aperture) * 0.5f;
         Viewport.anchorMin = Vector2.one * inset;
@@ -33,7 +35,10 @@ internal sealed class MinimapShell : IDisposable
         maskShape.raycastTarget = false;
         Viewport.gameObject.AddComponent<Mask>().showMaskGraphic = false;
 
-        var backdrop = CreateRect("Map backing", Viewport).gameObject.AddComponent<CircleGraphic>();
+        Surface = CreateRect("Map surface", Viewport);
+        Fill(Surface);
+        surfaceOpacity = Surface.gameObject.AddComponent<CanvasGroup>();
+        var backdrop = CreateRect("Map backing", Surface).gameObject.AddComponent<CircleGraphic>();
         Fill(backdrop.rectTransform);
         backdrop.color = new Color32(14, 20, 25, 195);
         backdrop.raycastTarget = false;
@@ -48,6 +53,7 @@ internal sealed class MinimapShell : IDisposable
             Vector2.one * 0.5f, 100f, 0, SpriteMeshType.FullRect);
         var frame = CreateRect("Minimap frame", panel).gameObject.AddComponent<Image>();
         rim = frame.rectTransform;
+        frameOpacity = frame.gameObject.AddComponent<CanvasGroup>();
         Fill(rim);
         frame.sprite = sprite;
         frame.raycastTarget = false;
@@ -55,7 +61,8 @@ internal sealed class MinimapShell : IDisposable
 
     public void Show(float configuredOpacity)
     {
-        opacity = configuredOpacity;
+        SetOpacity(surfaceOpacity, configuredOpacity);
+        SetOpacity(frameOpacity, configuredOpacity);
         SetVisible(true);
     }
 
@@ -83,8 +90,7 @@ internal sealed class MinimapShell : IDisposable
         var scale = new Vector3(frame.X, frame.Y, 1f);
         if (rim.localScale != scale) rim.localScale = scale;
         maskShape.SetAperture(Mathf.Min(1f, frame.X), Mathf.Min(1f, frame.Y));
-        float alpha = opacity * frame.Opacity;
-        if (opacityGroup.alpha != alpha) opacityGroup.alpha = alpha;
+        SetOpacity(visibilityGroup, frame.Opacity);
         if (!panel.gameObject.activeSelf) panel.gameObject.SetActive(true);
     }
 
@@ -92,6 +98,11 @@ internal sealed class MinimapShell : IDisposable
     {
         Object.Destroy(sprite);
         Object.Destroy(texture);
+    }
+
+    internal static void SetOpacity(CanvasGroup group, float alpha)
+    {
+        if (group.alpha != alpha) group.alpha = alpha;
     }
 
     internal static RectTransform CreateRect(string name, Transform parent)
