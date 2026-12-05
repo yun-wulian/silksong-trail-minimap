@@ -224,7 +224,7 @@ public sealed class Plugin : BaseUnityPlugin
 
     private void Suspend(bool clear)
     {
-        view?.Hide();
+        view?.Hide(immediate: clear);
         if (clear)
         {
             trail.Clear();

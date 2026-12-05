@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using static SilksongTrailMinimap.MinimapShell;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -7,9 +8,8 @@ namespace SilksongTrailMinimap;
 internal sealed class MinimapView
 {
     private readonly RectTransform panel;
-    private readonly RectTransform viewport;
     private readonly RectTransform mapLayer;
-    private readonly CanvasGroup opacityGroup;
+    private readonly MinimapShell shell;
     private readonly RouteGraphic route;
     private readonly List<RoomGraphic> roomViews = new();
 
@@ -24,16 +24,12 @@ internal sealed class MinimapView
         panel.gameObject.SetActive(false);
         panel.gameObject.AddComponent<Canvas>();
         panel.anchorMin = panel.anchorMax = panel.pivot = Vector2.one;
-        viewport = CreateRect("Viewport", panel);
-        Fill(viewport, 0f);
-        viewport.gameObject.AddComponent<RectMask2D>();
-        opacityGroup = viewport.gameObject.AddComponent<CanvasGroup>();
-        opacityGroup.interactable = false;
-        opacityGroup.blocksRaycasts = false;
+        shell = new MinimapShell(panel);
+        var viewport = shell.Viewport;
 
         mapLayer = CreateRect("Map rooms", viewport);
         route = CreateRect("Route and player", viewport).gameObject.AddComponent<RouteGraphic>();
-        Fill(route.rectTransform, 0f);
+        Fill(route.rectTransform);
         route.raycastTarget = false;
         route.Trail = trail;
     }
@@ -60,47 +56,26 @@ internal sealed class MinimapView
         var screen = ((RectTransform)Canvas.transform).rect;
         float availableWidth = Mathf.Min(screen.width, screen.height * (16f / 9f));
         float width = availableWidth * widthPercent * 0.01f;
-        var size = new Vector2(width, width * 0.635f);
+        var size = Vector2.one * width;
         if (panel.sizeDelta != size) panel.sizeDelta = size;
         float margin = Mathf.Min(screen.width, screen.height) * 0.018f;
         panel.anchoredPosition = new Vector2(-margin, -margin);
-        if (opacityGroup.alpha != opacity) opacityGroup.alpha = opacity;
 
-        float scale = Mathf.Max(1f, size.y) / height;
+        float scale = Mathf.Max(1f, size.y * Aperture) / height;
         mapLayer.gameObject.SetActive(space.UnmappedScene == null);
         mapLayer.localScale = new Vector3(scale, scale, 1f);
         mapLayer.anchoredPosition = -position * scale;
-        panel.gameObject.SetActive(true);
+        shell.Show(opacity);
         route.SetFrame(position, space, scale, time, lifetime);
     }
 
-    public void Hide()
-    {
-        if (panel) panel.gameObject.SetActive(false);
-    }
+    public void Hide(bool immediate = false) => shell.Hide(immediate);
 
     public void Dispose()
     {
         if (panel) Object.Destroy(panel.gameObject);
+        shell.Dispose();
     }
-
-    private static RectTransform CreateRect(string name, Transform parent)
-    {
-        var root = new GameObject(name, typeof(RectTransform)) { layer = parent.gameObject.layer };
-        var rect = (RectTransform)root.transform;
-        rect.SetParent(parent, false);
-        rect.sizeDelta = Vector2.zero;
-        return rect;
-    }
-
-    private static void Fill(RectTransform rect, float inset)
-    {
-        rect.anchorMin = Vector2.zero;
-        rect.anchorMax = Vector2.one;
-        rect.offsetMin = new Vector2(inset, inset);
-        rect.offsetMax = new Vector2(-inset, -inset);
-    }
-
 }
 
 internal sealed class RoomGraphic : MaskableGraphic
