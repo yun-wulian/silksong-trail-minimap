@@ -2,7 +2,7 @@
 
 A BepInEx 5 mod for Hollow Knight: Silksong that shows a circular, player-centered minimap without requiring the compass. It uses a combined map of all unlocked regions. The trail transitions from dashed copper through aqua to warm white near the latest position. Newer strokes cover older strokes locally at crossings. The route also appears on the quick map and inventory map.
 
-The minimap opens and closes with a circular iris animation as the gameplay HUD changes. It displays native map icons, placed markers, and icons from CollectionPin when installed. In the BepInEx config, the Minimap section has independent opacity settings from 0 to 1. `Opacity` controls the map and frame (default 0.5), `TrailOpacity` controls the route (default 1), and `PlayerMarkerOpacity` controls the centered player marker (default 1). The config also controls size, zoom, and trail lifetime.
+The minimap follows the native health HUD's slide-in and slide-out signal with a circular iris animation. It draws just behind the health masks so menus can cover it. It displays native map icons, placed markers, and icons from CollectionPin when installed. In the BepInEx config, the Minimap section has independent opacity settings from 0 to 1. `Opacity` controls the map and frame (default 0.5), `TrailOpacity` controls the route (default 1), and `PlayerMarkerOpacity` controls the centered player marker (default 1). The config also controls size, zoom, and trail lifetime.
 
 ## Build and install
 

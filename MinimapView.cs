@@ -8,6 +8,8 @@ namespace SilksongTrailMinimap;
 internal sealed class MinimapView
 {
     private readonly RectTransform panel;
+    private readonly Canvas hudLayer;
+    private bool hasFrame;
     private readonly RectTransform mapLayer;
     private readonly RectTransform pinLayer;
     private readonly MinimapShell shell;
@@ -30,7 +32,7 @@ internal sealed class MinimapView
         panel = CreateRect("Trail Minimap", canvas.transform);
         panel.SetAsFirstSibling();
         panel.gameObject.SetActive(false);
-        panel.gameObject.AddComponent<Canvas>();
+        hudLayer = panel.gameObject.AddComponent<Canvas>();
         panel.anchorMin = panel.anchorMax = panel.pivot = Vector2.one;
         shell = new MinimapShell(panel);
         var viewport = shell.Viewport;
@@ -50,6 +52,15 @@ internal sealed class MinimapView
         player = CreateRect("Player", viewport).gameObject.AddComponent<PlayerMarkerGraphic>();
         playerOpacity = player.gameObject.AddComponent<CanvasGroup>();
         player.raycastTarget = false;
+    }
+
+    public void SortBehind(Renderer health)
+    {
+        if (!hudLayer.isActiveAndEnabled) return;
+        if (!hudLayer.overrideSorting) hudLayer.overrideSorting = true;
+        if (hudLayer.sortingLayerID != health.sortingLayerID) hudLayer.sortingLayerID = health.sortingLayerID;
+        int order = health.sortingOrder - 1;
+        if (hudLayer.sortingOrder != order) hudLayer.sortingOrder = order;
     }
 
     public void SetMap(NativeMap? native)
@@ -99,11 +110,18 @@ internal sealed class MinimapView
         if (space.UnmappedScene != null) grid.SetOffset(mapLayer.anchoredPosition);
         player.rectTransform.sizeDelta = Vector2.one * (projection.Diameter * 0.053f);
         ShowPins(projection, icons);
+        route.SetFrame(position, space, projection.Scale, time, lifetime);
+        hasFrame = true;
+        ShowLastFrame(opacity, trailAlpha, markerAlpha);
+    }
+
+    public void ShowLastFrame(float opacity, float trailAlpha, float markerAlpha)
+    {
+        if (!hasFrame) return;
         SetOpacity(pinOpacity, opacity);
         SetOpacity(routeOpacity, trailAlpha);
         SetOpacity(playerOpacity, markerAlpha);
         shell.Show(opacity);
-        route.SetFrame(position, space, projection.Scale, time, lifetime);
     }
 
     private void ShowPins(MinimapProjection projection, IReadOnlyList<MinimapPin> icons)
@@ -135,7 +153,13 @@ internal sealed class MinimapView
         for (int index = used; index < pinViews.Count; index++) pinViews[index].gameObject.SetActive(false);
     }
 
-    public void Hide(bool immediate = false) => shell.Hide(immediate);
+    public void Hide(bool immediate = false)
+    {
+        if (immediate) hasFrame = false;
+        shell.Hide(immediate);
+    }
+
+    public void InvalidateTrail() => route.SetVerticesDirty();
 
     public void Dispose()
     {

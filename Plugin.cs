@@ -8,7 +8,7 @@ using UnityEngine;
 
 namespace SilksongTrailMinimap;
 
-[BepInPlugin(Id, "Silksong Trail Minimap", "1.2.6")]
+[BepInPlugin(Id, "Silksong Trail Minimap", "1.2.7")]
 [BepInDependency(CollectionPins.PluginId, BepInDependency.DependencyFlags.SoftDependency)]
 public sealed class Plugin : BaseUnityPlugin
 {
@@ -16,7 +16,8 @@ public sealed class Plugin : BaseUnityPlugin
     private static Plugin? instance;
 
     private readonly RouteTrail trail = new();
-    private readonly HashSet<InventoryPaneStandalone> openPanes = new();
+    private PlayMakerFSM? healthHud;
+    private Renderer? healthMask;
     private ConfigEntry<bool> showMinimap = null!;
     private ConfigEntry<float> trailLifetime = null!;
     private ConfigEntry<float> mapHeight = null!;
@@ -74,8 +75,6 @@ public sealed class Plugin : BaseUnityPlugin
             harmony.Patch(AccessTools.Method(typeof(FastTravelMapBase<TubeTravelLocations>), "ConfirmLocation"), prefix: clear);
             harmony.Patch(AccessTools.Method(typeof(GameMap), nameof(GameMap.SetupMap)),
                 postfix: new HarmonyMethod(typeof(Plugin), nameof(RefreshAfterMapSetup)));
-            harmony.Patch(AccessTools.DeclaredMethod(typeof(InventoryPaneStandalone), nameof(InventoryPaneStandalone.PaneStart)),
-                postfix: new HarmonyMethod(typeof(Plugin), nameof(TrackStandalonePane)));
         }
         catch
         {
@@ -89,7 +88,7 @@ public sealed class Plugin : BaseUnityPlugin
 
     private void OnDisable()
     {
-        Suspend(clear: true);
+        ResetView();
         nativeRoutes?.Hide();
     }
 
@@ -107,10 +106,9 @@ public sealed class Plugin : BaseUnityPlugin
         var manager = GameManager.UnsafeInstance;
         if (!manager || !PlayerData.HasInstance || manager.GameState == GameState.MAIN_MENU)
         {
-            Suspend(clear: true);
+            ResetView();
             nativeRoutes?.Hide();
             BindMap(null);
-            openPanes.Clear();
             player = null;
             return;
         }
@@ -118,7 +116,7 @@ public sealed class Plugin : BaseUnityPlugin
         if (!ReferenceEquals(player, manager.playerData))
         {
             player = manager.playerData;
-            Suspend(clear: true);
+            ResetView();
             nativeMapDirty = true;
         }
 
@@ -126,20 +124,36 @@ public sealed class Plugin : BaseUnityPlugin
         var hero = HeroController.SilentInstance;
         var cameras = GameCameras.SilentInstance;
         var ui = manager.ui;
-        if (manager.RespawningHero || (hero && hero.cState.dead))
-        {
-            Suspend(clear: true);
-            nativeRoutes?.Hide();
-            return;
-        }
+        Canvas? canvas = ui ? ui.UICanvas : null;
+        Renderer? health = showMinimap.Value && canvas ? VisibleHealth(cameras) : null;
+        bool respawning = manager.RespawningHero || (hero && hero.cState.dead);
 
         float lifetime = trailLifetime.Value;
-        if (!hero || !hero.isHeroInPosition || !cameras || player == null
+        if (respawning || !hero || !hero.isHeroInPosition || !cameras || player == null
             || !manager.IsGameplayScene() || manager.IsInSceneTransition || manager.GameState != GameState.PLAYING
             || manager.isPaused || player.isInventoryOpen || quickMapOpen || cameras.IsInCinematic || InGameCutsceneInfo.IsInCutscene)
         {
-            Suspend(clear: false);
-            nativeRoutes?.Update(map, quickMapOpen, player?.isInventoryOpen == true, playTime, lifetime);
+            // A pause or a room transition stops recording, but the native health HUD still owns visibility.
+            hasPreviousPosition = false;
+            if (respawning)
+            {
+                if (trail.Count > 0) view?.InvalidateTrail();
+                trail.Clear();
+                sceneName = null;
+                playTime = 0f;
+                nativeRoutes?.Hide();
+            }
+            else
+            {
+                trail.EndSegment();
+                nativeRoutes?.Update(map, quickMapOpen, player?.isInventoryOpen == true, playTime, lifetime);
+            }
+            if (health && view != null && view.IsAlive && view.Canvas == canvas)
+            {
+                view.ShowLastFrame(minimapOpacity.Value, trailOpacity.Value, playerMarkerOpacity.Value);
+                view.SortBehind(health!);
+            }
+            else view?.Hide();
             return;
         }
         nativeRoutes?.Hide();
@@ -190,22 +204,18 @@ public sealed class Plugin : BaseUnityPlugin
         bool mapped = space.UnmappedScene == null;
         trail.Add(position, space, playTime, mapped ? 0.035f : 0.45f, resumeNearby: mapped);
 
-        if (!showMinimap.Value || !ui || !ui.UICanvas || ui.uiState != UIState.PLAYING
-            || !HudCanvas.IsVisible || HudGlobalHide.IsHidden || GenericMessageCanvas.IsActive
-            || (cameras.hudCanvasSlideOut && !cameras.IsHudVisible) || IsOverlayOpen(ui, hero, player))
+        if (!health)
         {
             view?.Hide();
             return;
         }
 
-        Canvas canvas = ui.UICanvas;
         if (view == null || !view.IsAlive || view.Canvas != canvas)
         {
             view?.Dispose();
-            view = new MinimapView(canvas, trail);
+            view = new MinimapView(canvas!, trail);
             viewMapDirty = true;
         }
-
         if (viewMapDirty)
         {
             view.SetMap(map != null ? nativeMap : null);
@@ -226,6 +236,7 @@ public sealed class Plugin : BaseUnityPlugin
         }
         view.Show(position, space, visibleDiameter, minimapWidth.Value, minimapOpacity.Value,
             trailOpacity.Value, playerMarkerOpacity.Value, playTime, lifetime, icons);
+        view.SortBehind(health!);
     }
 
     private void BindMap(GameMap? nextMap)
@@ -240,33 +251,31 @@ public sealed class Plugin : BaseUnityPlugin
 
     private void OnQuickMapChanged(bool isOpen, MapZone _) => quickMapOpen = isOpen;
 
-    private bool IsOverlayOpen(UIManager ui, HeroController hero, PlayerData data)
+    private Renderer? VisibleHealth(GameCameras? cameras)
     {
-        openPanes.RemoveWhere(static pane => !pane || !pane.gameObject.activeInHierarchy || !pane.IsPaneActive);
-        return openPanes.Count != 0 || hero.IsInputBlocked()
-            || (ui.modalDimmer && ui.modalDimmer.isActiveAndEnabled && ui.modalDimmer.alpha > 0.001f)
-            || (!data.atBench && (InteractManager.BlockingInteractable || (data.disablePause && hero.controlReqlinquished)));
+        if (!cameras || !cameras!.hudCamera || !cameras.hudCamera.isActiveAndEnabled || HudGlobalHide.IsHidden) return null;
+        var slide = cameras.hudCanvasSlideOut;
+        if (!slide || !slide.gameObject.activeInHierarchy || !cameras.IsHudVisible) return null;
+        if (healthHud != slide || !healthMask)
+        {
+            healthHud = slide;
+            var firstMask = slide.transform.Find("Health/Health 1");
+            healthMask = firstMask ? firstMask.GetComponent<Renderer>() : null;
+        }
+        // Individual mask renderers can blink. Follow the container that holds the whole row.
+        return healthMask && healthMask!.transform.parent.gameObject.activeInHierarchy ? healthMask : null;
     }
 
-    private void Suspend(bool clear)
+    private void ResetView()
     {
-        view?.Hide(immediate: clear);
-        if (clear)
-        {
-            trail.Clear();
-            sceneName = null;
-            playTime = 0f;
-        }
-        else
-        {
-            trail.EndSegment();
-        }
+        view?.Hide(immediate: true);
+        trail.Clear();
+        sceneName = null;
+        playTime = 0f;
         hasPreviousPosition = false;
     }
 
     private static void ClearBeforeTravel() => instance?.trail.Clear();
-
-    private static void TrackStandalonePane(InventoryPaneStandalone __instance) => instance?.openPanes.Add(__instance);
 
     private static void RefreshAfterMapSetup(GameMap __instance)
     {
