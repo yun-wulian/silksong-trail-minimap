@@ -38,10 +38,15 @@ internal sealed class RoutePainter : IDisposable
         lifetime = duration;
         opacity = alpha;
         hud = clip.HasValue;
-        ReadPath(trail, project);
-        SimplifyPath();
-        BuildCurve();
+        using (TrailPerformance.Measure(TrailPhase.Curve))
+        {
+            ReadPath(trail, project);
+            SimplifyPath();
+            BuildCurve();
+        }
+        TrailPerformance.Painted(hud, curve.Count);
         if (curve.Count < 2) return;
+        using var rasterTiming = TrailPerformance.Measure(TrailPhase.Raster);
         Vector2 min = curve[0].Position, max = min;
         foreach (Point p in curve)
         {

@@ -142,6 +142,8 @@ internal sealed class RouteRaster : IDisposable
     public void Upload()
     {
         if (!visible) return;
+        using var uploadTiming = TrailPerformance.Measure(TrailPhase.Upload);
+        TrailPerformance.Uploaded(Pixels.Length);
         if (!texture || texture!.width != Width || texture.height != Height)
         {
             Dispose();

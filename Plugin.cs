@@ -8,7 +8,7 @@ using UnityEngine;
 
 namespace SilksongTrailMinimap;
 
-[BepInPlugin(Id, "Silksong Trail Minimap", "1.2.7")]
+[BepInPlugin(Id, "Silksong Trail Minimap", "1.2.8")]
 [BepInDependency(CollectionPins.PluginId, BepInDependency.DependencyFlags.SoftDependency)]
 public sealed class Plugin : BaseUnityPlugin
 {
@@ -25,6 +25,7 @@ public sealed class Plugin : BaseUnityPlugin
     private ConfigEntry<float> minimapOpacity = null!;
     private ConfigEntry<float> trailOpacity = null!;
     private ConfigEntry<float> playerMarkerOpacity = null!;
+    private ConfigEntry<bool> performanceLogging = null!;
     private NativeMap nativeMap = null!;
     private NativeRoutes? nativeRoutes;
     private MinimapPins pins = null!;
@@ -63,6 +64,9 @@ public sealed class Plugin : BaseUnityPlugin
             new ConfigDescription("Opacity of the player marker at the center of the gameplay minimap.",
                 new AcceptableValueRange<float>(0f, 1f)));
 
+        performanceLogging = Config.Bind("Diagnostics", "PerformanceLogging", true,
+            "Log a trail performance summary to the BepInEx log every five seconds during play.");
+        TrailPerformance.Write = Logger.LogInfo;
         harmony = new Harmony(Id);
         try
         {
@@ -83,11 +87,12 @@ public sealed class Plugin : BaseUnityPlugin
             enabled = false;
             throw;
         }
-        Logger.LogInfo("Trail Minimap ready.");
+        Logger.LogInfo(performanceLogging.Value ? "Trail Minimap ready. [TrailPerf] performance logging enabled (5s)." : "Trail Minimap ready.");
     }
 
     private void OnDisable()
     {
+        TrailPerformance.Stop();
         ResetView();
         nativeRoutes?.Hide();
     }
@@ -106,12 +111,23 @@ public sealed class Plugin : BaseUnityPlugin
         var manager = GameManager.UnsafeInstance;
         if (!manager || !PlayerData.HasInstance || manager.GameState == GameState.MAIN_MENU)
         {
+            TrailPerformance.Stop();
             ResetView();
             nativeRoutes?.Hide();
             BindMap(null);
             player = null;
             return;
         }
+
+        string scene = manager.sceneName;
+        if (performanceLogging.Value)
+        {
+            string mode = quickMapOpen ? "quick" : manager.playerData?.isInventoryOpen == true ? "inventory"
+                : manager.IsInSceneTransition ? "transition" : manager.isPaused ? "paused" : "play";
+            TrailPerformance.BeginFrame(scene, mode, trail.Count);
+        }
+        else TrailPerformance.Stop();
+        using var updateTiming = TrailPerformance.Measure(TrailPhase.Update);
 
         if (!ReferenceEquals(player, manager.playerData))
         {
@@ -146,6 +162,7 @@ public sealed class Plugin : BaseUnityPlugin
             else
             {
                 trail.EndSegment();
+                using var nativeTiming = TrailPerformance.Measure(TrailPhase.NativeMap);
                 nativeRoutes?.Update(map, quickMapOpen, player?.isInventoryOpen == true, playTime, lifetime);
             }
             if (health && view != null && view.IsAlive && view.Canvas == canvas)
@@ -158,7 +175,6 @@ public sealed class Plugin : BaseUnityPlugin
         }
         nativeRoutes?.Hide();
 
-        string scene = manager.sceneName;
         Vector2 worldPosition = hero.transform.position;
         if (sceneName != scene)
         {
@@ -178,6 +194,7 @@ public sealed class Plugin : BaseUnityPlugin
         var space = new TrailSpace(MapZone.NONE, scene);
         if (map != null)
         {
+            using var mapTiming = TrailPerformance.Measure(TrailPhase.MapLookup);
             if (roomsVisited != player.scenesVisited.Count || roomsMapped != player.scenesMapped.Count)
             {
                 roomsVisited = player.scenesVisited.Count;
@@ -200,9 +217,12 @@ public sealed class Plugin : BaseUnityPlugin
         }
 
         playTime += Time.deltaTime;
-        trail.Expire(playTime - lifetime);
         bool mapped = space.UnmappedScene == null;
-        trail.Add(position, space, playTime, mapped ? 0.035f : 0.45f, resumeNearby: mapped);
+        using (TrailPerformance.Measure(TrailPhase.Sample))
+        {
+            trail.Expire(playTime - lifetime);
+            trail.Add(position, space, playTime, mapped ? 0.035f : 0.45f, resumeNearby: mapped);
+        }
 
         if (!health)
         {
@@ -229,11 +249,13 @@ public sealed class Plugin : BaseUnityPlugin
         {
             if (Time.unscaledTime >= refreshPinsAt)
             {
+                using var pinTiming = TrailPerformance.Measure(TrailPhase.Pins);
                 pins.Refresh(map, nativeMap, player, position, visibleDiameter);
                 refreshPinsAt = Time.unscaledTime + 0.25f;
             }
             icons = pins.Visible;
         }
+        using var layoutTiming = TrailPerformance.Measure(TrailPhase.HudLayout);
         view.Show(position, space, visibleDiameter, minimapWidth.Value, minimapOpacity.Value,
             trailOpacity.Value, playerMarkerOpacity.Value, playTime, lifetime, icons);
         view.SortBehind(health!);

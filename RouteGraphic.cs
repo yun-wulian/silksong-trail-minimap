@@ -47,6 +47,7 @@ internal sealed class RouteGraphic : MaskableGraphic
 
     protected override void OnPopulateMesh(VertexHelper mesh)
     {
+        using var meshTiming = TrailPerformance.Measure(TrailPhase.HudMesh);
         mesh.Clear();
         if (Trail == null || scale <= 0f) return;
 
@@ -56,6 +57,7 @@ internal sealed class RouteGraphic : MaskableGraphic
         if (baked && bakedRect == rect && time - bakedAt < 0.06f && scroll.sqrMagnitude <= 9f)
         {
             painter.Raster.AddQuad(mesh, scroll);
+            TrailPerformance.CacheHit();
             return;
         }
         // Slide the cached quad with the map between texture updates. The extra border covers that motion.
