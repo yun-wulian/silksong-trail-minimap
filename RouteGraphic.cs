@@ -1,6 +1,4 @@
 using System.Collections.Generic;
-using System.Threading;
-using System.Threading.Tasks;
 using GlobalEnums;
 using UnityEngine;
 using UnityEngine.UI;
@@ -22,7 +20,6 @@ internal sealed class RouteGraphic : MaskableGraphic
     private float requestedAt;
     private int resetVersion;
     private bool baked, acceptResult;
-    private Task<(long curveTicks, long rasterTicks, int curvePoints)>? pending;
     private ISet<MapZone>? visibleZones;
 
     public RouteTrail Trail { get; set; } = null!;
@@ -46,13 +43,13 @@ internal sealed class RouteGraphic : MaskableGraphic
         lifetime = duration;
         pointCount = Trail.Count;
         resetVersion = Trail.ResetVersion;
-        if (changed || (pending == null && pointCount >= 2 && NeedsBake())) SetVerticesDirty();
+        if (changed || (!painter.Busy && pointCount >= 2 && NeedsBake())) SetVerticesDirty();
     }
 
     private void Update()
     {
         // Sampling may be paused while the last gameplay frame is still on screen.
-        if (pending?.IsCompleted == true) SetVerticesDirty();
+        if (painter.Ready) SetVerticesDirty();
     }
 
     private void Invalidate()
@@ -77,32 +74,23 @@ internal sealed class RouteGraphic : MaskableGraphic
         Rect rect = rectTransform.rect;
         bool drawable = Trail.Count >= 2 && Trail.ResetVersion == resetVersion && scale > 0f && rect.width > 0f && rect.height > 0f;
         if (!drawable || requestedRect != rect) baked = acceptResult = false;
-        bool uploaded = false;
-        if (pending?.IsCompleted == true)
+        bool uploaded = painter.FinishBake(acceptResult);
+        if (uploaded)
         {
-            var finished = pending;
-            pending = null;
-            var stats = finished.GetAwaiter().GetResult();
-            TrailPerformance.WorkerFinished(stats.curveTicks, stats.rasterTicks, stats.curvePoints);
-            if (acceptResult)
-            {
-                painter.Texture.Upload(painter.Raster);
-                canvasRenderer.SetTexture(mainTexture);
-                bakedCenter = requestedCenter;
-                baked = uploaded = true;
-            }
+            canvasRenderer.SetTexture(mainTexture);
+            bakedCenter = requestedCenter;
+            baked = true;
         }
         if (!drawable) return;
-        if (pending == null && NeedsBake())
+        if (!painter.Busy && NeedsBake())
         {
             // Project into private storage before yielding ownership to the worker.
             Rect padded = Rect.MinMaxRect(rect.xMin - 16f, rect.yMin - 16f, rect.xMax + 16f, rect.yMax + 16f);
-            painter.Capture(Trail, Project, padded, time, lifetime, 1f);
+            painter.StartBake(Trail, Project, padded, time, lifetime);
             requestedAt = time;
             requestedCenter = center;
             requestedRect = rect;
             acceptResult = true;
-            pending = Task.Run(painter.BakeCaptured);
         }
         if (baked)
         {
@@ -113,10 +101,6 @@ internal sealed class RouteGraphic : MaskableGraphic
 
     protected override void OnDestroy()
     {
-        // The final CPU-only bake may finish after the view goes away.
-        if (pending != null)
-            pending.ContinueWith(task => Debug.LogException(task.Exception!.GetBaseException()), CancellationToken.None,
-                TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.FromCurrentSynchronizationContext());
         painter.Dispose();
         base.OnDestroy();
     }

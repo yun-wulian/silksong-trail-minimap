@@ -43,36 +43,39 @@ internal sealed class NativeRoutes(NativeMap mapData, RouteTrail trail) : IDispo
         bool inventoryMap = inventory && pane && pane.IsPaneActive;
         var fade = inventoryMap ? (NestedFadeGroupBase)detailFade.GetValue(manager) : null;
         float detailOpacity = quick ? 1f : fade ? fade.AlphaTotal : 0f;
-        if (detailOpacity > 0.001f && map.gameObject.activeInHierarchy)
+        if (!map.gameObject.activeInHierarchy) detailOpacity = 0f;
+        if (detailOpacity > 0.001f && (detail == null || !detail.IsAttachedTo(map.transform)))
         {
             var icon = (GameObject)detailCompass.GetValue(map);
-            if (detail == null || !detail.IsAttachedTo(map.transform))
-            {
-                detail?.Dispose();
-                detail = new RouteMesh(map.transform, icon.transform, 55f);
-            }
-            if (detail.NeedsRedraw(trail, time, lifetime, detailOpacity))
+            detail?.Dispose();
+            detail = new RouteMesh(map.transform, icon.transform, 55f);
+        }
+        if ((quick || inventoryMap) && detail != null && detail.IsAttachedTo(map.transform))
+        {
+            detail.Update(trail, time, lifetime, detailOpacity);
+            if (detail.NeedsBake)
             {
                 visibleZones.Clear();
-                detail.Draw(trail, point => ProjectDetail(map, point), time, lifetime, detailOpacity);
+                detail.StartBake(trail, point => ProjectDetail(map, point));
             }
         }
         else detail?.Hide();
 
         var wide = inventoryMap && !quick ? (InventoryWideMap)wideMap.GetValue(manager) : null;
-        if (wide && wide.gameObject.activeInHierarchy && wide.FadeGroup.AlphaTotal > 0.001f)
+        float wideOpacity = wide && wide.gameObject.activeInHierarchy ? wide.FadeGroup.AlphaTotal : 0f;
+        if (wideOpacity > 0.001f && (overview == null || !overview.IsAttachedTo(wide!.transform)))
         {
             var icon = (Transform)overviewCompass.GetValue(wide);
-            if (overview == null || !overview.IsAttachedTo(wide.transform))
-            {
-                overview?.Dispose();
-                overview = new RouteMesh(wide.transform, icon, 69f);
-            }
-            float opacity = wide.FadeGroup.AlphaTotal;
-            if (overview.NeedsRedraw(trail, time, lifetime, opacity))
+            overview?.Dispose();
+            overview = new RouteMesh(wide!.transform, icon, 69f);
+        }
+        if (wide && overview != null && overview.IsAttachedTo(wide.transform))
+        {
+            overview.Update(trail, time, lifetime, wideOpacity);
+            if (overview.NeedsBake)
             {
                 ReadOverviewZones(map, wide);
-                overview.Draw(trail, ProjectOverview, time, lifetime, opacity);
+                overview.StartBake(trail, ProjectOverview);
             }
         }
         else overview?.Hide();
@@ -151,10 +154,10 @@ internal sealed class RouteMesh : IDisposable
     private readonly VertexHelper vertices = new();
     private readonly RoutePainter painter = new();
     private readonly float scale;
-    private float lastTime;
-    private float lastLifetime;
-    private float lastOpacity;
-    private int lastCount = -1;
+    private (int count, int reset, float time, float lifetime) snapshot;
+    private bool captured, published;
+    private float alpha = -1f;
+    public bool NeedsBake => !captured && !painter.Busy && alpha > 0.001f;
 
     public RouteMesh(Transform parent, Transform compass, float unitsToDrawing)
     {
@@ -181,26 +184,42 @@ internal sealed class RouteMesh : IDisposable
 
     public bool IsAttachedTo(Transform parent) => root && root.transform.parent == parent;
 
-    public bool NeedsRedraw(RouteTrail trail, float time, float lifetime, float opacity) =>
-        !root.activeSelf || time != lastTime || lifetime != lastLifetime || opacity != lastOpacity || trail.Count != lastCount;
-
-    public void Draw(RouteTrail trail, Func<RouteTrail.Point, Vector2?> project, float time, float lifetime, float opacity)
+    public void Update(RouteTrail trail, float time, float lifetime, float opacity)
     {
-        vertices.Clear();
-        painter.Paint(vertices, trail, point => project(point) * scale, null, time, lifetime, opacity);
-        painter.Texture.Upload(painter.Raster);
-        material.mainTexture = painter.Texture.MainTexture;
-        vertices.FillMesh(mesh);
-        root.SetActive(true);
-        lastTime = time;
-        lastLifetime = lifetime;
-        lastOpacity = opacity;
-        lastCount = trail.Count;
+        var next = (trail.Count, trail.ResetVersion, time, lifetime);
+        if (snapshot != next)
+        {
+            captured = published = false;
+            snapshot = next;
+        }
+        if (painter.FinishBake(captured))
+        {
+            vertices.Clear();
+            painter.Texture.AddQuad(vertices, Vector2.zero);
+            vertices.FillMesh(mesh);
+            material.mainTexture = painter.Texture.MainTexture;
+            published = true;
+        }
+        if (alpha != opacity)
+        {
+            alpha = opacity;
+            material.color = new Color(1f, 1f, 1f, alpha);
+        }
+        bool visible = published && alpha > 0.001f;
+        if (root.activeSelf != visible) root.SetActive(visible);
+    }
+
+    public void StartBake(RouteTrail trail, Func<RouteTrail.Point, Vector2?> project)
+    {
+        painter.StartBake(trail, point => project(point) * scale, null, snapshot.time, snapshot.lifetime);
+        captured = true;
     }
 
     public void Hide()
     {
-        if (root) root.SetActive(false);
+        captured = published = false;
+        painter.FinishBake(false);
+        if (root && root.activeSelf) root.SetActive(false);
     }
 
     public void Dispose()

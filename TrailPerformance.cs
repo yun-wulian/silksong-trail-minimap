@@ -18,7 +18,7 @@ internal static class TrailPerformance
     private static long frameStart, windowStart, longest, updateTotal, hudMeshTotal;
     private static int frames, slowFrames, points, minPoints, maxPoints, slowestPoints, gcStart;
     private static int hudPaint, reuse, nativePaint, maxCurve, maxTexels;
-    private static long workerCurvePeak, workerRasterPeak;
+    private static long workerCurvePeak, workerRasterPeak, nativeWorkerCurvePeak, nativeWorkerRasterPeak;
     private static string scene = "", mode = "", slowestScene = "", slowestMode = "";
 
     internal readonly struct Timing : IDisposable
@@ -61,25 +61,27 @@ internal static class TrailPerformance
 
     internal static void CacheHit() { if (active) reuse++; }
 
-    internal static void Painted(bool hud, int curvePoints)
-    {
-        if (!active) return;
-        if (hud) hudPaint++;
-        else nativePaint++;
-        maxCurve = Math.Max(maxCurve, curvePoints);
-    }
-
     internal static void Uploaded(int texels)
     {
         if (active) maxTexels = Math.Max(maxTexels, texels);
     }
 
-    internal static void WorkerFinished(long curveTicks, long rasterTicks, int curvePoints)
+    internal static void WorkerFinished(bool hud, long curveTicks, long rasterTicks, int curvePoints)
     {
         if (!active) return;
-        Painted(true, curvePoints);
-        workerCurvePeak = Math.Max(workerCurvePeak, curveTicks);
-        workerRasterPeak = Math.Max(workerRasterPeak, rasterTicks);
+        maxCurve = Math.Max(maxCurve, curvePoints);
+        if (hud)
+        {
+            hudPaint++;
+            workerCurvePeak = Math.Max(workerCurvePeak, curveTicks);
+            workerRasterPeak = Math.Max(workerRasterPeak, rasterTicks);
+        }
+        else
+        {
+            nativePaint++;
+            nativeWorkerCurvePeak = Math.Max(nativeWorkerCurvePeak, curveTicks);
+            nativeWorkerRasterPeak = Math.Max(nativeWorkerRasterPeak, rasterTicks);
+        }
     }
 
     internal static void Stop()
@@ -125,6 +127,7 @@ internal static class TrailPerformance
             hudPaint, reuse, nativePaint, maxCurve, maxTexels, gc - gcStart);
         line.AppendFormat(culture, " updateAvgMs={0:F2} hudMeshAvgMs={1:F2}", updateTotal * msPerTick / frames, hudMeshTotal * msPerTick / frames);
         line.AppendFormat(culture, " workerCurveMaxMs={0:F2} workerRasterMaxMs={1:F2}", workerCurvePeak * msPerTick, workerRasterPeak * msPerTick);
+        line.AppendFormat(culture, " nativeWorkerCurveMaxMs={0:F2} nativeWorkerRasterMaxMs={1:F2}", nativeWorkerCurvePeak * msPerTick, nativeWorkerRasterPeak * msPerTick);
         line.Append(" slowestFrame=").Append(slowestScene).Append('/').Append(slowestMode).Append(" points=").Append(slowestPoints);
         AppendTimes(line, " slowestFrameMs", slowest);
         AppendTimes(line, " stageMaxMs", peak);
@@ -133,6 +136,7 @@ internal static class TrailPerformance
         windowStart = now;
         gcStart = gc;
         longest = updateTotal = hudMeshTotal = workerCurvePeak = workerRasterPeak = 0;
+        nativeWorkerCurvePeak = nativeWorkerRasterPeak = 0;
         frames = slowFrames = maxPoints = hudPaint = reuse = nativePaint = maxCurve = maxTexels = 0;
     }
 

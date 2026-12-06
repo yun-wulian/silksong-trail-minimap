@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Threading;
+using System.Threading.Tasks;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -17,11 +19,14 @@ internal sealed class RoutePainter : IDisposable
     private readonly Stack<Vector2Int> spans = new();
     private readonly List<bool> keep = new();
     private readonly List<(Vector2 position, Vector2 direction, float time, float distance)> arrows = new();
-    internal readonly RouteRaster Raster = new();
+    private readonly RouteRaster raster = new();
     internal readonly RouteTexture Texture = new();
     private Rect? clip;
-    private float now, newest, lifetime, opacity;
+    private float now, newest, lifetime;
     private bool hud;
+    private Task<(long curveTicks, long rasterTicks, int curvePoints)>? pending;
+    internal bool Busy => pending != null;
+    internal bool Ready => pending?.IsCompleted == true;
 
     private readonly struct Point(Vector2 position, float time, int run, float distance = 0f)
     {
@@ -31,35 +36,37 @@ internal sealed class RoutePainter : IDisposable
         public readonly float Distance = distance;
     }
 
-    public void Paint(VertexHelper mesh, RouteTrail trail, Func<RouteTrail.Point, Vector2?> project,
-        Rect? clip, float time, float duration, float alpha)
-    {
-        using (TrailPerformance.Measure(TrailPhase.Curve))
-        {
-            Capture(trail, project, clip, time, duration, alpha);
-            MakeCurve();
-        }
-        TrailPerformance.Painted(hud, curve.Count);
-        using (TrailPerformance.Measure(TrailPhase.Raster)) Rasterize();
-        RouteTexture.AddQuad(mesh, Raster.Bounds, Raster.UV, Vector2.zero);
-    }
-
     // Copy only projected values. Painting never reads the live trail, map or camera.
-    internal void Capture(RouteTrail trail, Func<RouteTrail.Point, Vector2?> project,
-        Rect? clip, float time, float duration, float alpha)
+    internal void StartBake(RouteTrail trail, Func<RouteTrail.Point, Vector2?> project,
+        Rect? clip, float time, float duration)
     {
+        if (Busy) throw new InvalidOperationException("The previous route snapshot is still in use.");
         this.clip = clip;
         hud = clip.HasValue;
         now = time;
         lifetime = duration;
-        opacity = alpha;
         projected.Clear();
-        if (trail.Count < 2 || duration <= 0f || alpha <= 0f) return;
-        newest = trail[trail.Count - 1].Time;
-        ReadPath(trail, project);
+        if (trail.Count >= 2 && duration > 0f)
+        {
+            using var capture = TrailPerformance.Measure(TrailPhase.Curve);
+            newest = trail[trail.Count - 1].Time;
+            ReadPath(trail, project);
+        }
+        pending = Task.Run(BakeCaptured);
     }
 
-    internal (long curveTicks, long rasterTicks, int curvePoints) BakeCaptured()
+    internal bool FinishBake(bool publish)
+    {
+        if (pending?.IsCompleted != true) return false;
+        var finished = pending;
+        pending = null;
+        var stats = finished.GetAwaiter().GetResult();
+        TrailPerformance.WorkerFinished(hud, stats.curveTicks, stats.rasterTicks, stats.curvePoints);
+        if (publish) Texture.Upload(raster);
+        return publish;
+    }
+
+    private (long curveTicks, long rasterTicks, int curvePoints) BakeCaptured()
     {
         long start = Stopwatch.GetTimestamp();
         MakeCurve();
@@ -76,7 +83,7 @@ internal sealed class RoutePainter : IDisposable
 
     private void Rasterize()
     {
-        Raster.Begin(default);
+        raster.Begin(default);
         if (curve.Count < 2) return;
         Vector2 min = curve[0].Position, max = min;
         foreach (Point p in curve)
@@ -88,7 +95,7 @@ internal sealed class RoutePainter : IDisposable
         max += Vector2.one * 7f;
         if (clip is Rect rect) { min = Vector2.Max(min, rect.min); max = Vector2.Min(max, rect.max); }
         if (max.x <= min.x || max.y <= min.y) return;
-        Raster.Begin(Rect.MinMaxRect(min.x, min.y, max.x, max.y));
+        raster.Begin(Rect.MinMaxRect(min.x, min.y, max.x, max.y));
         arrows.Clear();
         for (int i = 1; i < curve.Count; i++)
         {
@@ -113,8 +120,8 @@ internal sealed class RoutePainter : IDisposable
             Vector2 side = Normal(arrow.direction) * 2.2f;
             Vector2 back = arrow.position - arrow.direction * 2.1f;
             Vector2 tip = arrow.position + arrow.direction * 1.5f;
-            Raster.Stroke(back - side, tip, brush, brush, -1 - i, 0f, 4f, arrow.time, arrow.time, true);
-            Raster.Stroke(tip, back + side, brush, brush, -1 - i, 4f, 4f, arrow.time, arrow.time, true);
+            raster.Stroke(back - side, tip, brush, brush, -1 - i, 0f, 4f, arrow.time, arrow.time, true);
+            raster.Stroke(tip, back + side, brush, brush, -1 - i, 4f, 4f, arrow.time, arrow.time, true);
         }
     }
 
@@ -302,7 +309,7 @@ internal sealed class RoutePainter : IDisposable
             next = Mathf.Clamp(next, Mathf.Min(1f, t + 0.00001f), 1f);
             float timeA = Mathf.LerpUnclamped(a.Time, b.Time, t), timeB = Mathf.LerpUnclamped(a.Time, b.Time, next);
             var end = BrushAt(timeB, a.Distance + length * next);
-            Raster.Stroke(Vector2.LerpUnclamped(a.Position, b.Position, t), Vector2.LerpUnclamped(a.Position, b.Position, next),
+            raster.Stroke(Vector2.LerpUnclamped(a.Position, b.Position, t), Vector2.LerpUnclamped(a.Position, b.Position, next),
                 start, end, a.Run, distance, length * (next - t), timeA, timeB);
             start = end;
             t = next;
@@ -319,7 +326,7 @@ internal sealed class RoutePainter : IDisposable
             : Mathf.Lerp(1.325f, 0.9f, history) + 0.35f * lead;
         float phase = Mathf.Repeat(distance, DashPeriod);
         float dash = Ease(0f, 1.2f, phase) * (1f - Ease(6.6f, 8f, phase));
-        float alpha = Mathf.Sqrt(Mathf.Clamp01(1f - (now - created) / lifetime)) * opacity * Mathf.Lerp(1f, 0.76f, history);
+        float alpha = Mathf.Sqrt(Mathf.Clamp01(1f - (now - created) / lifetime)) * Mathf.Lerp(1f, 0.76f, history);
         if (hud) alpha *= Mathf.Lerp(1f, 0.65f, Ease(12f, 32f, age));
         return new RouteRaster.Brush(radius, tint, alpha, Mathf.Lerp(1f, dash, history));
     }
@@ -332,7 +339,13 @@ internal sealed class RoutePainter : IDisposable
 
     private static Vector2 Normal(Vector2 direction) => new(-direction.y, direction.x);
 
-    public void Dispose() => Texture.Dispose();
+    public void Dispose()
+    {
+        if (pending != null)
+            pending.ContinueWith(task => UnityEngine.Debug.LogException(task.Exception!.GetBaseException()), CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.FromCurrentSynchronizationContext());
+        Texture.Dispose();
+    }
 
     internal static void Quad(VertexHelper mesh, Vector2 a, Vector2 b, Vector2 c, Vector2 d, Color left, Color right)
     {

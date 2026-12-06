@@ -131,9 +131,7 @@ internal sealed class RouteTexture : IDisposable
     private Rect bounds, uv;
     public Texture MainTexture => texture ? texture! : Texture2D.whiteTexture;
 
-    public void AddQuad(VertexHelper mesh, Vector2 offset) => AddQuad(mesh, bounds, uv, offset);
-
-    internal static void AddQuad(VertexHelper mesh, Rect bounds, Rect uv, Vector2 offset)
+    public void AddQuad(VertexHelper mesh, Vector2 offset)
     {
         if (bounds.width <= 0f) return;
         int i = mesh.currentVertCount;

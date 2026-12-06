@@ -8,7 +8,7 @@ using UnityEngine;
 
 namespace SilksongTrailMinimap;
 
-[BepInPlugin(Id, "Silksong Trail Minimap", "1.2.9")]
+[BepInPlugin(Id, "Silksong Trail Minimap", "1.2.10")]
 [BepInDependency(CollectionPins.PluginId, BepInDependency.DependencyFlags.SoftDependency)]
 public sealed class Plugin : BaseUnityPlugin
 {
@@ -264,6 +264,7 @@ public sealed class Plugin : BaseUnityPlugin
     private void BindMap(GameMap? nextMap)
     {
         if (ReferenceEquals(map, nextMap)) return;
+        nativeRoutes?.Hide();
         if (map != null) map.UpdateQuickMapDisplay -= OnQuickMapChanged;
         map = nextMap;
         if (map != null) map.UpdateQuickMapDisplay += OnQuickMapChanged;
@@ -271,7 +272,11 @@ public sealed class Plugin : BaseUnityPlugin
         nativeMapDirty = viewMapDirty = true;
     }
 
-    private void OnQuickMapChanged(bool isOpen, MapZone _) => quickMapOpen = isOpen;
+    private void OnQuickMapChanged(bool isOpen, MapZone _)
+    {
+        if (isOpen || quickMapOpen != isOpen) nativeRoutes?.Hide();
+        quickMapOpen = isOpen;
+    }
 
     private Renderer? VisibleHealth(GameCameras? cameras)
     {
@@ -299,8 +304,10 @@ public sealed class Plugin : BaseUnityPlugin
 
     private static void ClearBeforeTravel() => instance?.trail.Clear();
 
-    private static void RefreshAfterMapSetup(GameMap __instance)
+    private static void RefreshAfterMapSetup(GameMap __instance, bool pinsOnly)
     {
-        if (instance != null && instance.map == __instance) instance.nativeMapDirty = true;
+        if (instance == null || instance.map != __instance) return;
+        instance.nativeMapDirty = true;
+        if (!pinsOnly) instance.nativeRoutes?.Hide();
     }
 }
